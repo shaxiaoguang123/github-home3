@@ -143,6 +143,11 @@ class Site(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     intro: str = ""
     about: str = ""
+    avatar: int | None = None
+    education: str = ""
+    skills: str = ""
+    contact: str = ""
+    github: str = ""
     modules: list[str]
     accent: str = Field(pattern=r"^#[0-9a-fA-F]{6}$")
     motion: Literal["standard", "enhanced", "low"] = "standard"
@@ -155,10 +160,34 @@ def site():
         return settings(c)
 
 
+@app.get("/api/public/avatar/{file_id}")
+def avatar(file_id: int):
+    with database() as c:
+        ensure(settings(c).get("avatar") == file_id)
+        row = ensure(
+            c.execute(
+                "select data,mime from uploads where id=? and mime in ('image/png','image/jpeg','image/webp')",
+                (file_id,),
+            ).fetchone()
+        )
+        return Response(row[0], media_type=row[1])
+
+
 @api.put("/settings")
 def change_site(v: Site):
     ensure(all(k in KINDS for k in v.modules), "未知模块", 422)
     with database(True) as c:
+        if v.avatar is not None:
+            ensure(
+                c.execute(
+                    "select 1 from uploads where id=? and mime in ('image/png','image/jpeg','image/webp')",
+                    (v.avatar,),
+                ).fetchone(),
+                "请选择图片头像",
+                422,
+            )
+        if v.github:
+            ensure(urlsplit(v.github).scheme in ("http", "https"), "GitHub 地址格式无效", 422)
         c.execute("update config set value=? where key='site'", (v.model_dump_json(),))
         audit(c, "修改站点设置")
     return v
@@ -185,7 +214,7 @@ def decode(row, private):
     return d
 
 
-def list_items(private, kind, q, item=None, offset=0):
+def list_items(private, kind, q, item=None, offset=0, category=None):
     with database() as c:
         where = ["1"]
         args = []
@@ -193,7 +222,7 @@ def list_items(private, kind, q, item=None, offset=0):
             mods = settings(c)["modules"]
             where += ["public=1", "kind in (" + ",".join("?" for _ in mods) + ")"]
             args += mods
-        for field, val in (("kind", kind), ("id", item)):
+        for field, val in (("kind", kind), ("id", item), ("category", category)):
             if val is not None and val != "":
                 where.append(field + "=?")
                 args.append(val)
@@ -226,8 +255,8 @@ def public_detail(item: int):
 
 
 @api.get("/items")
-def items(kind: str = "", q: str = "", offset: int = 0):
-    return list_items(True, kind, q, offset=offset)
+def items(kind: str = "", q: str = "", offset: int = 0, category: int | None = None):
+    return list_items(True, kind, q, offset=offset, category=category)
 
 
 @api.get("/items/{item}")
@@ -473,6 +502,67 @@ def overview():
 
 
 from .backup import routes as backup
+
+
+@api.get("/files")
+def file_list():
+    with database() as c:
+        return [
+            dict(r)
+            for r in c.execute("select id,name,mime,length(data) as size from uploads order by id desc")
+        ]
+
+
+@api.delete("/files/{i}")
+def delete_file(i: int):
+    with database(True) as c:
+        ensure(settings(c).get("avatar") != i, "请先更换站点头像", 409)
+        ensure(
+            not c.execute("select 1 from jobs where file=?", (i,)).fetchone(), "导入任务正在引用此文件", 409
+        )
+        ensure(
+            not c.execute("select 1 from content where instr(body,?)", (f"/api/admin/files/{i}",)).fetchone(),
+            "文档正在引用此文件",
+            409,
+        )
+        ensure(c.execute("delete from uploads where id=?", (i,)).rowcount)
+    return {"ok": True}
+
+
+@api.put("/plans/{i}")
+def edit_plan(i: int, v: Plan):
+    with database(True) as c:
+        cycle = c.execute(
+            "with recursive tree(id) as (select ? union select plans.id from plans join tree on plans.parent=tree.id) select 1 from tree where id=?",
+            (i, v.parent),
+        ).fetchone()
+        ensure(not cycle, "计划层级不能循环", 422)
+        ensure(
+            c.execute(
+                "update plans set title=?,type=?,parent=?,due=?,body=? where id=?",
+                (v.title, v.type, v.parent, str(v.due), v.body, i),
+            ).rowcount
+        )
+    return {"ok": True}
+
+
+@api.put("/task-details/{i}")
+def edit_task(i: int, v: Task):
+    with database(True) as c:
+        ensure(
+            c.execute(
+                "update tasks set title=?,plan=?,due=?,body=? where id=?",
+                (v.title, v.plan, str(v.due), v.body, i),
+            ).rowcount
+        )
+    return {"ok": True}
+
+
+@api.delete("/planning/{kind}/{i}")
+def delete_plan_task(kind: Literal["plans", "tasks"], i: int):
+    with database(True) as c:
+        ensure(c.execute("delete from " + kind + " where id=?", (i,)).rowcount)
+    return {"ok": True}
 
 
 class Draft(BaseModel):

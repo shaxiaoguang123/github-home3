@@ -184,7 +184,8 @@ function LibraryView({ cats }: { cats: Cat[] }) {
       "&q=" +
       encodeURIComponent(q) +
       "&offset=" +
-      offset,
+      offset +
+      (cat ? "&category=" + cat : ""),
     [],
   );
   useEffect(() => {
@@ -369,6 +370,9 @@ function Settings({ site, refresh }: { site: Site; refresh: () => void }) {
   const [v, set] = useState(site),
     [old, sp] = useState(""),
     [pw, sn] = useState("");
+  const files = useData<
+    { id: number; name: string; size: number; mime: string }[]
+  >("admin/files", []);
   return (
     <>
       <h1>站点管理</h1>
@@ -389,6 +393,46 @@ function Settings({ site, refresh }: { site: Site; refresh: () => void }) {
             onChange={(e) => set({ ...v, name: e.target.value })}
           />
         </label>
+        <details>
+          <summary>头像与个人资料</summary>
+          <label>
+            上传公开头像
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                const d = new FormData();
+                d.append("file", f);
+                const r = await api("admin/files?extract=false", "POST", d);
+                set({ ...v, avatar: r.file });
+                files.reload();
+              }}
+            />
+          </label>
+          {v.avatar && (
+            <button type="button" onClick={() => set({ ...v, avatar: null })}>
+              移除头像
+            </button>
+          )}
+          {(
+            [
+              ["education", "教育经历"],
+              ["skills", "技能与方向"],
+              ["contact", "联系方式"],
+              ["github", "GitHub 链接"],
+            ] as const
+          ).map(([k, label]) => (
+            <label key={k}>
+              {label}
+              <input
+                value={v[k] || ""}
+                onChange={(e) => set({ ...v, [k]: e.target.value })}
+              />
+            </label>
+          ))}
+        </details>
         <label>
           首页简介
           <input
@@ -476,6 +520,31 @@ function Settings({ site, refresh }: { site: Site; refresh: () => void }) {
         ))}
         <button className="primary">保存站点设置</button>
       </form>
+      <details>
+        <summary>文件与附件（{files.value.length}）</summary>
+        {files.value.map((f) => (
+          <div className="task" key={f.id}>
+            <a
+              href={"/api/admin/files/" + f.id}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {f.name}
+            </a>
+            <small>{Math.ceil(f.size / 1024)} KB</small>
+            <button
+              onClick={async () => {
+                if (confirm("删除这份未使用的附件？")) {
+                  await api("admin/files/" + f.id, "DELETE");
+                  files.reload();
+                }
+              }}
+            >
+              删除
+            </button>
+          </div>
+        ))}
+      </details>
       <h2>数据管理</h2>
       <div className="toolbar">
         {[

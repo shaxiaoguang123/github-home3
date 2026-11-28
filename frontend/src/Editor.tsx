@@ -182,6 +182,7 @@ export default function Editor({
         <label>
           分类
           <select
+            aria-label="分类"
             value={v.category ?? ""}
             onChange={(e) =>
               patch({ category: Number(e.target.value) || null })

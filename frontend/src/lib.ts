@@ -32,6 +32,11 @@ export interface Site {
   name: string;
   intro: string;
   about: string;
+  avatar?: number | null;
+  education?: string;
+  skills?: string;
+  contact?: string;
+  github?: string;
   modules: string[];
   accent: string;
   motion: string;

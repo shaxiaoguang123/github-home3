@@ -13,9 +13,15 @@ export default function Import({ cats }: { cats: Cat[] }) {
     [id, si] = useState(0),
     [text, st] = useState(""),
     [mode, sm] = useState("按编号"),
-    [entries, se] = useState<{ title: string; body: string }[]>([]),
+    [entries, se] = useState<{ title: string; body: string; page?: number }[]>(
+      [],
+    ),
     [tags, sg] = useState(""),
     [category, sc] = useState(""),
+    [separator, setSeparator] = useState("---"),
+    [selection, setSelection] = useState(""),
+    [sourcePage, setPage] = useState(1),
+    [zoom, setZoom] = useState(false),
     [busy, sb] = useState(false);
   const job = jobs.value.find((j) => j.id === id);
   useEffect(() => {
@@ -26,6 +32,7 @@ export default function Import({ cats }: { cats: Cat[] }) {
   }, [jobs.value]);
   useEffect(() => {
     st(job?.corrected || "");
+    setPage(1);
     se([]);
   }, [id, job?.status]);
   async function upload(file: File) {
@@ -127,15 +134,60 @@ export default function Import({ cats }: { cats: Cat[] }) {
                   </div>
                 ))}
               </details>
-              <label>
-                校对文本
-                <textarea
-                  rows={9}
-                  value={text}
-                  readOnly={job.status !== "ready"}
-                  onChange={(e) => st(e.target.value)}
-                />
-              </label>
+              <div className="proof">
+                <div>
+                  {job.mime.startsWith("image/") ? (
+                    <button
+                      className="proof-image"
+                      onClick={() => setZoom(!zoom)}
+                    >
+                      <img
+                        style={{
+                          width: zoom ? "160%" : "100%",
+                          maxWidth: zoom ? "none" : "100%",
+                        }}
+                        src={"/api/admin/files/" + job.file}
+                        alt="原始图片，点击缩放"
+                      />
+                    </button>
+                  ) : job.mime === "application/pdf" ? (
+                    <iframe
+                      title="PDF 原页"
+                      src={
+                        "/api/admin/files/" + job.file + "#page=" + sourcePage
+                      }
+                    />
+                  ) : (
+                    <pre>{JSON.parse(job.pages)[sourcePage - 1]?.text}</pre>
+                  )}
+                  <label>
+                    来源页
+                    <select
+                      value={sourcePage}
+                      onChange={(e) => setPage(Number(e.target.value))}
+                    >
+                      {JSON.parse(job.pages).map((x: any) => (
+                        <option key={x.page}>{x.page}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <label>
+                  校对文本
+                  <textarea
+                    onSelect={(e) => {
+                      const el = e.currentTarget;
+                      setSelection(
+                        el.value.slice(el.selectionStart, el.selectionEnd),
+                      );
+                    }}
+                    rows={9}
+                    value={text}
+                    readOnly={job.status !== "ready"}
+                    onChange={(e) => st(e.target.value)}
+                  />
+                </label>
+              </div>
               {job.status === "ready" && (
                 <>
                   <div className="toolbar">
@@ -148,11 +200,46 @@ export default function Import({ cats }: { cats: Cat[] }) {
                       保存校对
                     </button>
                     <select value={mode} onChange={(e) => sm(e.target.value)}>
-                      {["按编号", "按标题", "按问答", "整篇笔记"].map((x) => (
+                      {[
+                        "按编号",
+                        "按标题",
+                        "按问答",
+                        "整篇笔记",
+                        "自定义分隔符",
+                        "使用选区",
+                      ].map((x) => (
                         <option key={x}>{x}</option>
                       ))}
                     </select>
-                    <button onClick={() => se(splitText(text, mode))}>
+                    {mode === "自定义分隔符" && (
+                      <input
+                        aria-label="自定义分隔符"
+                        value={separator}
+                        onChange={(e) => setSeparator(e.target.value)}
+                      />
+                    )}
+                    <button
+                      onClick={() => {
+                        const parts =
+                          mode === "自定义分隔符" && separator
+                            ? text
+                                .split(separator)
+                                .flatMap((x) => splitText(x, "按标题"))
+                            : splitText(
+                                mode === "使用选区" ? selection : text,
+                                mode,
+                              );
+                        se(
+                          parts.map((entry) => ({
+                            ...entry,
+                            page:
+                              JSON.parse(job.pages).find((p: any) =>
+                                p.text.includes(entry.title),
+                              )?.page || sourcePage,
+                          })),
+                        );
+                      }}
+                    >
                       生成导入预览
                     </button>
                   </div>
@@ -176,6 +263,61 @@ export default function Import({ cats }: { cats: Cat[] }) {
                               }
                             />
                           </label>
+                          <label>
+                            来源页码
+                            <input
+                              type="number"
+                              min={1}
+                              value={v.page || 1}
+                              onChange={(e) =>
+                                se(
+                                  entries.map((x, n) =>
+                                    i === n
+                                      ? { ...x, page: Number(e.target.value) }
+                                      : x,
+                                  ),
+                                )
+                              }
+                            />
+                          </label>
+                          {i > 0 && (
+                            <div className="toolbar">
+                              <button
+                                onClick={() => {
+                                  const a = [...entries];
+                                  [a[i - 1], a[i]] = [a[i], a[i - 1]];
+                                  se(a);
+                                }}
+                              >
+                                上移
+                              </button>
+                              <button
+                                onClick={() =>
+                                  se(
+                                    entries.flatMap((x, n) =>
+                                      n === i
+                                        ? []
+                                        : n === i - 1
+                                          ? [
+                                              {
+                                                ...x,
+                                                body:
+                                                  x.body +
+                                                  "\n" +
+                                                  v.title +
+                                                  "\n" +
+                                                  v.body,
+                                              },
+                                            ]
+                                          : [x],
+                                    ),
+                                  )
+                                }
+                              >
+                                并入上一条
+                              </button>
+                            </div>
+                          )}
                           <label>
                             正文
                             <textarea

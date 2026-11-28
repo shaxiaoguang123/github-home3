@@ -151,19 +151,42 @@ export function Planning({ data, reload }: { data: any; reload: () => void }) {
     [date, sd] = useState(today()),
     [pid, sp] = useState(""),
     [body, sb] = useState("");
+  const [editing, setEditing] = useState<number | null>(null);
+  function edit(row: any, kind: string) {
+    setEditing(row.id);
+    st(kind);
+    sn(row.title);
+    sd(row.due);
+    sp(String((kind === "任务" ? row.plan : row.parent) || ""));
+    sb(row.body);
+    window.scrollTo(0, 0);
+  }
+  async function erase(id: number, kind: string) {
+    if (confirm("删除这条记录？")) {
+      await api("admin/planning/" + kind + "/" + id, "DELETE");
+      reload();
+    }
+  }
   async function add() {
-    await api("admin/" + (type === "任务" ? "tasks" : "plans"), "POST", {
-      type,
-      title,
-      due: date,
-      parent: Number(pid) || null,
-      plan: Number(pid) || null,
-      body,
-    });
+    await api(
+      "admin/" +
+        (type === "任务" ? (editing ? "task-details" : "tasks") : "plans") +
+        (editing ? "/" + editing : ""),
+      editing ? "PUT" : "POST",
+      {
+        type,
+        title,
+        due: date,
+        parent: Number(pid) || null,
+        plan: Number(pid) || null,
+        body,
+      },
+    );
     sn("");
     sb("");
     reload();
-    notify("已添加");
+    setEditing(null);
+    notify(editing ? "已修改" : "已添加");
   }
   return (
     <>
@@ -178,7 +201,11 @@ export function Planning({ data, reload }: { data: any; reload: () => void }) {
         <div className="formrow">
           <label>
             类型
-            <select value={type} onChange={(e) => st(e.target.value)}>
+            <select
+              disabled={!!editing}
+              value={type}
+              onChange={(e) => st(e.target.value)}
+            >
               {["任务", "长期", "短期"].map((x) => (
                 <option key={x}>{x}</option>
               ))}
@@ -217,7 +244,19 @@ export function Planning({ data, reload }: { data: any; reload: () => void }) {
           计划说明 / 任务备注
           <textarea value={body} onChange={(e) => sb(e.target.value)} />
         </label>
-        <button className="primary">添加</button>
+        <button className="primary">{editing ? "保存修改" : "添加"}</button>
+        {editing && (
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(null);
+              sn("");
+              sb("");
+            }}
+          >
+            取消
+          </button>
+        )}
       </form>
       <h2>学习计划</h2>
       {data.plans.map((p: any) => {
@@ -229,6 +268,10 @@ export function Planning({ data, reload }: { data: any; reload: () => void }) {
             </small>
             <h3>{p.title}</h3>
             <Reader body={p.body} />
+            <div className="toolbar">
+              <button onClick={() => edit(p, p.type)}>编辑计划</button>
+              <button onClick={() => erase(p.id, "plans")}>删除计划</button>
+            </div>
             <span>
               {tasks.filter((t: any) => t.done).length} / {tasks.length} 项任务
             </span>
@@ -237,18 +280,22 @@ export function Planning({ data, reload }: { data: any; reload: () => void }) {
       })}
       <h2>任务清单</h2>
       {data.tasks.map((t: any) => (
-        <label className="task" key={t.id}>
-          <input
-            type="checkbox"
-            checked={!!t.done}
-            onChange={async () => {
-              await api("admin/tasks/" + t.id + "?done=" + !t.done, "PUT");
-              reload();
-            }}
-          />
-          <span>{t.title}</span>
+        <div className="task" key={t.id}>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={!!t.done}
+              onChange={async () => {
+                await api("admin/tasks/" + t.id + "?done=" + !t.done, "PUT");
+                reload();
+              }}
+            />
+            <span>{t.title}</span>
+          </label>
           <small>{t.due}</small>
-        </label>
+          <button onClick={() => edit(t, "任务")}>编辑任务</button>
+          <button onClick={() => erase(t.id, "tasks")}>删除任务</button>
+        </div>
       ))}
     </>
   );
