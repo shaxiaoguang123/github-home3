@@ -214,12 +214,27 @@ def run():
                     go("/" + section)
                     assert p.evaluate("document.documentElement.scrollWidth<=innerWidth"), (w, section)
                     snap(section.replace("/", "-") + "-" + str(w))
+            # Optional local acceptance for a user-supplied book. Keep its pages out of traces.
+            private_pdf = os.getenv("FOLIO_PRIVATE_PDF")
+            if private_pdf:
+                context.tracing.stop(path=str(out / "workflow-trace.zip"))
+                go("/workspace/imports")
+                p.get_by_label("上传资料").set_input_files(private_pdf)
+                p.get_by_label("校对文本").wait_for(timeout=240000)
+                button("生成导入预览").click()
+                candidate = p.get_by_text("条候选", exact=False)
+                print("Private preview:", candidate.inner_text(), flush=True)
+                if button("下一页").is_enabled():
+                    button("下一页").click()
+                    button("上一页").click()
+                assert p.get_by_role("button", name="确认入库").is_visible()
+            else:
+                context.tracing.stop(path=str(out / "workflow-trace.zip"))
             p.emulate_media(reduced_motion="reduce")
             go("/")
             p.keyboard.press("Control+k")
             assert p.locator("dialog").is_visible()
             p.keyboard.press("Escape")
-            context.tracing.stop(path=str(out / "workflow-trace.zip"))
             assert not errors, errors
             print("Chromium", browser.version, "passed; OCR:", raw)
             browser.close()

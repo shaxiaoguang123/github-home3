@@ -1,3 +1,4 @@
+import { layoutQuestions, locateEntries } from "./numbered";
 import { useEffect, useState } from "react";
 import { api, useData, notify, splitText, type Cat } from "./lib";
 const names: Record<string, string> = {
@@ -13,9 +14,16 @@ export default function Import({ cats }: { cats: Cat[] }) {
     [id, si] = useState(0),
     [text, st] = useState(""),
     [mode, sm] = useState("按编号"),
-    [entries, se] = useState<{ title: string; body: string; page?: number }[]>(
-      [],
-    ),
+    [entries, se] = useState<
+      {
+        title: string;
+        body: string;
+        page?: number;
+        end_page?: number;
+        section?: string;
+        number?: number;
+      }[]
+    >([]),
     [tags, sg] = useState(""),
     [category, sc] = useState(""),
     [separator, setSeparator] = useState("---"),
@@ -23,6 +31,7 @@ export default function Import({ cats }: { cats: Cat[] }) {
     [sourcePage, setPage] = useState(1),
     [zoom, setZoom] = useState(false),
     [busy, sb] = useState(false);
+  const [previewIndex, setPreviewIndex] = useState(0);
   const job = jobs.value.find((j) => j.id === id);
   useEffect(() => {
     if (!jobs.value.some((j) => ["running", "queued"].includes(j.status)))
@@ -32,8 +41,11 @@ export default function Import({ cats }: { cats: Cat[] }) {
   }, [jobs.value]);
   useEffect(() => {
     st(job?.corrected || "");
+    if (job?.corrected)
+      sm(/^### /m.test(job.corrected) ? "按题目版式" : "按编号");
     setPage(1);
     se([]);
+    setPreviewIndex(0);
   }, [id, job?.status]);
   async function upload(file: File) {
     sb(true);
@@ -61,7 +73,9 @@ export default function Import({ cats }: { cats: Cat[] }) {
         }}
       >
         <strong>{busy ? "正在上传…" : "选择或拖入资料"}</strong>
-        <span>PDF、PNG、JPEG、WebP、TXT、Markdown · 最大 16 MB</span>
+        <span>
+          PDF、PNG、JPEG、WebP、TXT、Markdown · 最大 16 MB，PDF 最多 320 页
+        </span>
         <input
           type="file"
           aria-label="上传资料"
@@ -118,6 +132,21 @@ export default function Import({ cats }: { cats: Cat[] }) {
               >
                 打开原文件 ↗
               </a>
+              {job.mime === "application/pdf" && (
+                <button
+                  onClick={async () => {
+                    const r = await api(
+                      "admin/recognize/" + id + "/" + sourcePage,
+                      "POST",
+                    );
+                    si(r.id);
+                    jobs.reload();
+                    notify("已新建识别任务，原校对记录已保留");
+                  }}
+                >
+                  重新 OCR 第 {sourcePage} 页
+                </button>
+              )}
               <details>
                 <summary>原始识别结果</summary>
                 {JSON.parse(job.pages).map((p: any) => (
@@ -201,6 +230,7 @@ export default function Import({ cats }: { cats: Cat[] }) {
                     </button>
                     <select value={mode} onChange={(e) => sm(e.target.value)}>
                       {[
+                        "按题目版式",
                         "按编号",
                         "按标题",
                         "按问答",
@@ -221,22 +251,23 @@ export default function Import({ cats }: { cats: Cat[] }) {
                     <button
                       onClick={() => {
                         const parts =
-                          mode === "自定义分隔符" && separator
-                            ? text
-                                .split(separator)
-                                .flatMap((x) => splitText(x, "按标题"))
-                            : splitText(
-                                mode === "使用选区" ? selection : text,
-                                mode,
-                              );
+                          mode === "按题目版式"
+                            ? layoutQuestions(text)
+                            : mode === "自定义分隔符" && separator
+                              ? text
+                                  .split(separator)
+                                  .flatMap((x) => splitText(x, "按标题"))
+                              : splitText(
+                                  mode === "使用选区" ? selection : text,
+                                  mode,
+                                );
+                        setPreviewIndex(0);
                         se(
-                          parts.map((entry) => ({
-                            ...entry,
-                            page:
-                              JSON.parse(job.pages).find((p: any) =>
-                                p.text.includes(entry.title),
-                              )?.page || sourcePage,
-                          })),
+                          locateEntries(
+                            parts,
+                            JSON.parse(job.pages),
+                            sourcePage,
+                          ),
                         );
                       }}
                     >
@@ -246,102 +277,150 @@ export default function Import({ cats }: { cats: Cat[] }) {
                   {entries.length > 0 && (
                     <>
                       <h3>导入预览</h3>
-                      {entries.map((v, i) => (
-                        <div key={i}>
-                          <label>
-                            标题
-                            <input
-                              value={v.title}
-                              onChange={(e) =>
-                                se(
-                                  entries.map((x, n) =>
-                                    i === n
-                                      ? { ...x, title: e.target.value }
-                                      : x,
-                                  ),
-                                )
-                              }
-                            />
-                          </label>
-                          <label>
-                            来源页码
-                            <input
-                              type="number"
-                              min={1}
-                              value={v.page || 1}
-                              onChange={(e) =>
-                                se(
-                                  entries.map((x, n) =>
-                                    i === n
-                                      ? { ...x, page: Number(e.target.value) }
-                                      : x,
-                                  ),
-                                )
-                              }
-                            />
-                          </label>
-                          {i > 0 && (
-                            <div className="toolbar">
-                              <button
-                                onClick={() => {
-                                  const a = [...entries];
-                                  [a[i - 1], a[i]] = [a[i], a[i - 1]];
-                                  se(a);
-                                }}
-                              >
-                                上移
-                              </button>
+                      <div className="toolbar">
+                        <small>
+                          {entries.length} 条候选 · 第{" "}
+                          {Math.min(
+                            previewIndex,
+                            Math.floor((entries.length - 1) / 10),
+                          ) + 1}{" "}
+                          / {Math.ceil(entries.length / 10)} 页
+                        </small>
+                        <button
+                          disabled={previewIndex <= 0}
+                          onClick={() =>
+                            setPreviewIndex(
+                              Math.max(
+                                0,
+                                Math.min(
+                                  previewIndex,
+                                  Math.floor((entries.length - 1) / 10),
+                                ) - 1,
+                              ),
+                            )
+                          }
+                        >
+                          上一页
+                        </button>
+                        <button
+                          disabled={(previewIndex + 1) * 10 >= entries.length}
+                          onClick={() => setPreviewIndex(previewIndex + 1)}
+                        >
+                          下一页
+                        </button>
+                      </div>
+                      {entries.map(
+                        (v, i) =>
+                          Math.floor(i / 10) ===
+                            Math.min(
+                              previewIndex,
+                              Math.floor((entries.length - 1) / 10),
+                            ) && (
+                            <div key={i}>
+                              {v.section && (
+                                <small>
+                                  {v.section} · 原题 {v.number} · 第 {v.page}–
+                                  {v.end_page ?? v.page} 页
+                                </small>
+                              )}
+                              <label>
+                                标题
+                                <input
+                                  value={v.title}
+                                  onChange={(e) =>
+                                    se(
+                                      entries.map((x, n) =>
+                                        i === n
+                                          ? { ...x, title: e.target.value }
+                                          : x,
+                                      ),
+                                    )
+                                  }
+                                />
+                              </label>
+                              <label>
+                                来源页码
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={v.page || 1}
+                                  onChange={(e) =>
+                                    se(
+                                      entries.map((x, n) =>
+                                        i === n
+                                          ? {
+                                              ...x,
+                                              page: Number(e.target.value),
+                                            }
+                                          : x,
+                                      ),
+                                    )
+                                  }
+                                />
+                              </label>
+                              {i > 0 && (
+                                <div className="toolbar">
+                                  <button
+                                    onClick={() => {
+                                      const a = [...entries];
+                                      [a[i - 1], a[i]] = [a[i], a[i - 1]];
+                                      se(a);
+                                    }}
+                                  >
+                                    上移
+                                  </button>
+                                  <button
+                                    onClick={() =>
+                                      se(
+                                        entries.flatMap((x, n) =>
+                                          n === i
+                                            ? []
+                                            : n === i - 1
+                                              ? [
+                                                  {
+                                                    ...x,
+                                                    body:
+                                                      x.body +
+                                                      "\n" +
+                                                      v.title +
+                                                      "\n" +
+                                                      v.body,
+                                                  },
+                                                ]
+                                              : [x],
+                                        ),
+                                      )
+                                    }
+                                  >
+                                    并入上一条
+                                  </button>
+                                </div>
+                              )}
+                              <label>
+                                正文
+                                <textarea
+                                  value={v.body}
+                                  onChange={(e) =>
+                                    se(
+                                      entries.map((x, n) =>
+                                        i === n
+                                          ? { ...x, body: e.target.value }
+                                          : x,
+                                      ),
+                                    )
+                                  }
+                                />
+                              </label>
                               <button
                                 onClick={() =>
-                                  se(
-                                    entries.flatMap((x, n) =>
-                                      n === i
-                                        ? []
-                                        : n === i - 1
-                                          ? [
-                                              {
-                                                ...x,
-                                                body:
-                                                  x.body +
-                                                  "\n" +
-                                                  v.title +
-                                                  "\n" +
-                                                  v.body,
-                                              },
-                                            ]
-                                          : [x],
-                                    ),
-                                  )
+                                  se(entries.filter((_, n) => n !== i))
                                 }
                               >
-                                并入上一条
+                                移除此条
                               </button>
                             </div>
-                          )}
-                          <label>
-                            正文
-                            <textarea
-                              value={v.body}
-                              onChange={(e) =>
-                                se(
-                                  entries.map((x, n) =>
-                                    i === n
-                                      ? { ...x, body: e.target.value }
-                                      : x,
-                                  ),
-                                )
-                              }
-                            />
-                          </label>
-                          <button
-                            onClick={() =>
-                              se(entries.filter((_, n) => n !== i))
-                            }
-                          >
-                            移除此条
-                          </button>
-                        </div>
-                      ))}
+                          ),
+                      )}
                       <label>
                         标签
                         <input

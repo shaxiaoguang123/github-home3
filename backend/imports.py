@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import multiprocessing as mp
+from contextlib import closing
 from pathlib import Path
 from typing import Literal
 
@@ -11,9 +12,11 @@ from pydantic import BaseModel, Field
 from pypdf import PdfReader
 
 from .db import database, insert
+from .pdf_layout import body_size, mark_headings, read_lines
 
 routes = APIRouter()
 LIMIT = 16 * 1024 * 1024
+MAX_PDF_PAGES = 320
 _engine = None
 
 
@@ -29,20 +32,32 @@ def read_image(img):
     return {"method": "ocr", "text": "\n".join(b["text"] for b in blocks), "blocks": blocks}
 
 
-def parse(data, mime):
+def parse(data, mime, *, force_page=None, previous=None):
     if mime == "text/plain":
         yield {"method": "text", "text": data.decode("utf-8-sig"), "blocks": []}
     elif mime == "application/pdf":
         import pypdfium2 as pdfium
 
         doc = PdfReader(io.BytesIO(data))
-        if len(doc.pages) > 80:
-            raise ValueError("最多支持 80 页")
+        if len(doc.pages) > MAX_PDF_PAGES:
+            raise ValueError(f"最多支持 {MAX_PDF_PAGES} 页")
         with pdfium.PdfDocument(data) as raster:
+            sample = []
+            for index in sorted(
+                {0, len(raster) // 4, len(raster) // 2, 3 * len(raster) // 4, len(raster) - 1}
+            ):
+                with closing(raster[index]) as sample_page:
+                    sample.extend(read_lines(sample_page))
+            normal = body_size(sample)
             for i, page in enumerate(doc.pages):
+                if previous and i + 1 != force_page:
+                    yield previous[i]
+                    continue
                 txt = page.extract_text() or ""
-                if len(txt.strip()) >= 5:
-                    yield {"method": "text", "text": txt, "blocks": []}
+                if i + 1 != force_page and len(txt.strip()) >= 5:
+                    with closing(raster[i]) as native:
+                        ordered = mark_headings(read_lines(native), normal)
+                    yield {"method": "text", "text": ordered or txt, "blocks": []}
                 else:
                     p = raster[i]
                     scale = min(2.0, 2200 / max(p.get_size()))
@@ -65,6 +80,14 @@ def work(stop):
             ).fetchone()
             if j:
                 c.execute("update jobs set status='running' where id=?", (j["id"],))
+                spec = c.execute(
+                    "select value from config where key=?", ("ocr.page." + str(j["id"]),)
+                ).fetchone()
+                options = json.loads(spec[0]) if spec else {}
+                if options:
+                    options["previous"] = json.loads(
+                        c.execute("select pages from jobs where id=?", (options.pop("source"),)).fetchone()[0]
+                    )
         if not j:
             stop.wait(0.45)
             continue
@@ -72,7 +95,7 @@ def work(stop):
         key = (j["id"], j["attempt"])
         try:
             pages = []
-            for index, page in enumerate(parse(j["data"], j["mime"])):
+            for index, page in enumerate(parse(j["data"], j["mime"], **options)):
                 pages.append(dict(page, page=index + 1))
                 with database(True) as c:
                     if not c.execute(
@@ -118,7 +141,7 @@ async def upload(file: UploadFile, extract: bool = True):
     try:
         if data.startswith(b"%PDF-"):
             mime = "application/pdf"
-            if len(PdfReader(io.BytesIO(data)).pages) > 80:
+            if len(PdfReader(io.BytesIO(data)).pages) > MAX_PDF_PAGES:
                 raise ValueError()
         elif name.lower().endswith((".txt", ".md")):
             data.decode("utf-8-sig")
@@ -183,6 +206,28 @@ def correct(i: int, v: Correction):
     return {"ok": True}
 
 
+@routes.post("/recognize/{i}/{page}")
+def recognize(i: int, page: int):
+    with database(True) as c:
+        old = c.execute(
+            "select j.file,j.status,j.pages,u.mime from jobs j join uploads u on j.file=u.id where j.id=?",
+            (i,),
+        ).fetchone()
+        if (
+            not old
+            or old["status"] not in ("ready", "imported")
+            or old["mime"] != "application/pdf"
+            or not 1 <= page <= len(json.loads(old["pages"]))
+        ):
+            raise HTTPException(422, "请选择已识别 PDF 的有效页码")
+        new = c.execute("insert into jobs(file,status) values(?,'queued')", (old["file"],)).lastrowid
+        c.execute(
+            "insert into config values(?,?)",
+            ("ocr.page." + str(new), json.dumps({"source": i, "force_page": page})),
+        )
+        return {"id": new}
+
+
 @routes.post("/jobs/{i}/{action}")
 def control(i: int, action: Literal["cancel", "retry"]):
     with database(True) as c:
@@ -196,6 +241,9 @@ def control(i: int, action: Literal["cancel", "retry"]):
 
 
 class Entry(BaseModel):
+    end_page: int | None = None
+    section: str = ""
+    number: int | None = None
     title: str = Field(min_length=1, max_length=300)
     body: str = ""
     page: int | None = None
@@ -226,7 +274,14 @@ def confirm(i: int, v: Confirm):
                         e.body,
                         v.tags,
                         v.category,
-                        meta={"source_file": job["file"], "page": e.page, "job": i},
+                        meta={
+                            "source_file": job["file"],
+                            "page": e.page,
+                            "job": i,
+                            "end_page": max(e.page or 1, e.end_page or 1),
+                            "source_section": e.section,
+                            "source_number": e.number,
+                        },
                     )
                 )
         c.execute("update jobs set status='imported',corrected=? where id=?", (v.corrected, i))

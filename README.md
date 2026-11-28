@@ -54,3 +54,7 @@ python -m scripts.backup /tmp/my-folio-backup.zip
 前端为 React、TypeScript、Vite、React Router、Tailwind CSS、Motion、CodeMirror、react-markdown、KaTeX 和 Mermaid。后端通过 FastAPI 提供同源 API，用 SQLAlchemy 管理 SQLite 连接，Alembic 执行迁移。FTS5 trigram 搜索配合短词回退。OCR 在独立 CPU 进程运行，模型随 RapidOCR-ONNXRuntime 软件包安装。
 
 [开发约定](AGENTS.md) · [任务状态](TASKS.md) · [功能验收](docs/testing/ACCEPTANCE.md) · [浏览器验证](docs/testing/BROWSER_TEST_REPORT.md) · [视觉审查](docs/testing/VISUAL_REVIEW.md)
+
+较长的文字型题库支持至 320 页。导入器根据样本页的正文字号识别章节和编号题目，校对时可选择「按题目版式」。候选题以每页 10 条展示，核对后再确认入库。PDF 页码可以调整。若某页文字层错误，可在校对页指定来源页并重新 OCR；系统为这次操作创建独立任务，保留原始校对结果。
+
+忘记管理员密码时，在本机虚拟环境运行 `python -m scripts.reset_admin`。在「学习统计」可以按知识分类和日期范围查看复习次数、独立题数、遗忘与困难次数和专注分钟。

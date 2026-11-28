@@ -40,6 +40,12 @@ def check():
         if name != "native PDF":
             assert "Linux" in pages[0]["text"] and "线程" in pages[0]["text"]
 
+    original = list(parse(text.getvalue(), "application/pdf"))
+    rerun = list(parse(text.getvalue(), "application/pdf", force_page=2, previous=original))
+    assert rerun[0] == original[0] and rerun[1]["method"] == "ocr"
+    assert "TCP" in rerun[1]["text"]
+    print("selected page OCR:", rerun[1]["text"])
+
 
 if __name__ == "__main__":
     check()
