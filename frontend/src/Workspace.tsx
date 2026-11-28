@@ -22,6 +22,7 @@ import {
 } from "./lib";
 import { Dashboard, Planning, Practice } from "./Study";
 import Import from "./Import";
+import Analytics from "./Analytics";
 const Editor = lazy(() => import("./Editor"));
 const menu = [
   ["", "学习概览", LayoutDashboard],
@@ -30,10 +31,12 @@ const menu = [
   ["practice", "主动回忆", NotebookPen],
   ["plans", "计划与任务", CalendarDays],
   ["imports", "资料导入", ScanLine],
+  ["analytics", "学习统计", LayoutDashboard],
   ["settings", "站点管理", SlidersHorizontal],
 ] as const;
 function Login({ init, done }: { init: boolean; done: () => void }) {
-  const [pw, sp] = useState(""),
+  const [account, setAccount] = useState("admin"),
+    [pw, sp] = useState(""),
     [err, se] = useState("");
   return (
     <form
@@ -43,6 +46,7 @@ function Login({ init, done }: { init: boolean; done: () => void }) {
         try {
           await api("auth/" + (init ? "login" : "init"), "POST", {
             password: pw,
+            username: account,
           });
           done();
         } catch (e) {
@@ -52,6 +56,15 @@ function Login({ init, done }: { init: boolean; done: () => void }) {
     >
       <small>PRIVATE WORKSPACE</small>
       <h1>{init ? "登录工作台" : "创建管理员"}</h1>
+      <label>
+        用户名
+        <input
+          required
+          autoComplete="username"
+          value={account}
+          onChange={(e) => setAccount(e.target.value)}
+        />
+      </label>
       <label>
         {init ? "管理员密码" : "设置密码（至少 10 个字符）"}
         <input
@@ -370,6 +383,7 @@ function Settings({ site, refresh }: { site: Site; refresh: () => void }) {
   const [v, set] = useState(site),
     [old, sp] = useState(""),
     [pw, sn] = useState("");
+  const [account, setAccount] = useState("");
   const files = useData<
     { id: number; name: string; size: number; mime: string }[]
   >("admin/files", []);
@@ -455,6 +469,23 @@ function Settings({ site, refresh }: { site: Site; refresh: () => void }) {
               value={v.accent}
               onChange={(e) => set({ ...v, accent: e.target.value })}
             />
+          </label>
+          <label>
+            统计时区
+            <select
+              value={v.timezone || "Asia/Shanghai"}
+              onChange={(e) => set({ ...v, timezone: e.target.value })}
+            >
+              {[
+                "Asia/Shanghai",
+                "Asia/Tokyo",
+                "UTC",
+                "America/New_York",
+                "Europe/London",
+              ].map((t) => (
+                <option key={t}>{t}</option>
+              ))}
+            </select>
           </label>
           <label>
             默认主题
@@ -578,7 +609,20 @@ function Settings({ site, refresh }: { site: Site; refresh: () => void }) {
         />
       </label>
       <details>
-        <summary>修改密码</summary>
+        <summary>账号与密码</summary>
+        <label>
+          新用户名
+          <input value={account} onChange={(e) => setAccount(e.target.value)} />
+        </label>
+        <button
+          disabled={!account.trim()}
+          onClick={async () => {
+            await api("admin/account", "PUT", { username: account });
+            notify("用户名已保存");
+          }}
+        >
+          修改用户名
+        </button>
         <form
           onSubmit={async (e) => {
             e.preventDefault();
@@ -667,6 +711,7 @@ function Desk({
             practice: <Practice cats={cats.value} />,
             plans: <Planning data={data.value} reload={data.reload} />,
             imports: <Import cats={cats.value} />,
+            analytics: <Analytics cats={cats.value} />,
             settings: <Settings site={site} refresh={refreshSite} />,
             "": <Dashboard data={data.value} reload={data.reload} />,
           }[page] || <p>找不到该页面</p>}

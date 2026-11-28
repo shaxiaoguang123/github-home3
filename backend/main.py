@@ -82,6 +82,7 @@ api = APIRouter(prefix="/api/admin", dependencies=[Depends(admin)])
 
 class Credentials(BaseModel):
     password: str = Field(min_length=1, max_length=256)
+    username: str = Field("admin", min_length=1, max_length=64)
     new_password: str = ""
 
 
@@ -109,16 +110,26 @@ def auth(
         return {"ok": True}
     with database(True) as c:
         old = c.execute("select value from config where key='password'").fetchone()
+        username = c.execute("select value from config where key='username'").fetchone()
         if action == "init":
             ensure(not old, "管理员已经存在", 409)
             ensure(len(v.password) >= 10, "密码至少 10 个字符", 422)
+            c.execute("insert into config values('username',?)", (v.username,))
             c.execute("insert into config values('password',?)", (password(v.password),))
         else:
-            ensure(
-                old and hmac.compare_digest(password(v.password, old[0].split(":")[0]), old[0]),
-                "密码不正确",
-                401,
-            )
+            attempt_key = "auth_failures"
+            stored = c.execute("select value from config where key=?", (attempt_key,)).fetchone()
+            recent = [n for n in json.loads(stored[0]) if n > time.time() - 300] if stored else []
+            ensure(len(recent) < 10, "尝试次数过多，五分钟后重试", 429)
+            if (
+                not old
+                or not hmac.compare_digest(password(v.password, old[0].split(":")[0]), old[0])
+                or (action == "login" and v.username != (username[0] if username else "admin"))
+            ):
+                recent.append(time.time())
+                c.execute("insert or replace into config values(?,?)", (attempt_key, json.dumps(recent)))
+                return JSONResponse({"detail": "用户名或密码不正确"}, 401)
+            c.execute("delete from config where key=?", (attempt_key,))
             if action == "password":
                 ensure(
                     c.execute(
@@ -139,8 +150,22 @@ def auth(
     return {"ok": True}
 
 
+class Username(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+
+
+@api.put("/account")
+def account(v: Username):
+    with database(True) as c:
+        c.execute("insert or replace into config values('username',?)", (v.username,))
+    return {"ok": True}
+
+
 class Site(BaseModel):
     name: str = Field(min_length=1, max_length=60)
+    timezone: Literal["Asia/Shanghai", "Asia/Tokyo", "UTC", "America/New_York", "Europe/London"] = (
+        "Asia/Shanghai"
+    )
     intro: str = ""
     about: str = ""
     avatar: int | None = None
@@ -590,6 +615,9 @@ def clear_draft(key: str):
     return {"ok": True}
 
 
+from .analytics import routes as analytics
+
+api.include_router(analytics)
 from .imports import routes as imports
 
 api.include_router(imports)

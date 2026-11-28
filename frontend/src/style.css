@@ -939,3 +939,23 @@ mark {
   animation-duration: 0.01ms !important;
   transition-duration: 0.01ms !important;
 }
+.trend {
+  display: flex;
+  gap: 2px;
+  height: 130px;
+  align-items: flex-end;
+  border-bottom: 1px solid var(--border);
+  margin: 12px 0;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent 0 31px,
+    var(--border) 31px 32px
+  );
+}
+.trend span {
+  flex: 1;
+  min-width: 0;
+  background: var(--accent);
+  transition: height 0.2s ease;
+  border-radius: 2px 2px 0 0;
+}

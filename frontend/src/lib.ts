@@ -29,6 +29,7 @@ export interface Item {
   updated: string;
 }
 export interface Site {
+  timezone?: string;
   name: string;
   intro: string;
   about: string;

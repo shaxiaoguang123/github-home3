@@ -148,47 +148,77 @@ def run():
             button("添加分类").click()
             button("浏览器分类").wait_for()
             go("/workspace/library")
-            for kind,title in [("面试八股","线程调度验证"),("算法手记","二分边界验证"),("面试复盘","面试复盘验证")]:
+            for kind, title in [
+                ("面试八股", "线程调度验证"),
+                ("算法手记", "二分边界验证"),
+                ("面试复盘", "面试复盘验证"),
+            ]:
                 button(kind).click()
                 button("＋ 新建内容").click()
-                p.get_by_label("标题",exact=True).fill(title)
-                p.get_by_label("分类",exact=True).select_option(label="浏览器分类")
+                p.get_by_label("标题", exact=True).fill(title)
+                p.get_by_label("分类", exact=True).select_option(label="浏览器分类")
                 p.locator(".cm-content").fill("## 学习记录\n算法边界与学习感悟。")
                 p.get_by_text("更多字段与排序").click()
-                if kind=="面试八股":
+                if kind == "面试八股":
                     p.get_by_label("口述版答案").fill("用自己的话介绍")
                     p.get_by_label("高频追问").fill("下一步如何验证？")
-                if kind=="算法手记":
-                    p.get_by_label("解法一").fill("线性扫描");p.get_by_label("解法二").fill("二分查找")
-                if kind=="面试复盘":p.get_by_label("实际提问").fill("复盘转换的问题")
-                button("保存内容").click();p.get_by_role("heading",name=title).wait_for()
-            p.get_by_role("button",name="加入学习任务").first.click()
-            p.get_by_role("button",name="转为八股题").first.click()
+                if kind == "算法手记":
+                    p.get_by_label("解法一").fill("线性扫描")
+                    p.get_by_label("解法二").fill("二分查找")
+                if kind == "面试复盘":
+                    p.get_by_label("实际提问").fill("复盘转换的问题")
+                button("保存内容").click()
+                p.get_by_role("heading", name=title).wait_for()
+            p.get_by_role("button", name="加入学习任务").first.click()
+            p.get_by_role("button", name="转为八股题").first.click()
             button("保存内容").click()
             button("技术笔记").click()
-            record=p.locator(".record").filter(has_text="浏览器验证笔记")
-            record.get_by_role("button",name="编辑").click();p.locator(".cm-content").fill("修改后的内容")
-            button("保存内容").click();record.get_by_role("button",name="编辑").click()
-            p.get_by_text("版本历史",exact=False).click()
-            p.get_by_role("button",name="恢复 ",exact=False).first.click()
-            with p.expect_download():button("导出 Markdown").click()
+            record = p.locator(".record").filter(has_text="浏览器验证笔记")
+            record.get_by_role("button", name="编辑").click()
+            p.locator(".cm-content").fill("修改后的内容")
             button("保存内容").click()
+            record.get_by_role("button", name="编辑").click()
+            p.get_by_text("版本历史", exact=False).click()
+            p.get_by_role("button", name="恢复 ", exact=False).first.click()
+            with p.expect_download():
+                button("导出 Markdown").click()
+            button("保存内容").click()
+            record.get_by_role("button", name="编辑").wait_for()
             go("/workspace/settings")
-            with p.expect_download() as saved:p.get_by_role("link",name="完整备份").click()
-            backup=Path(tmp)/"real-backup.zip";saved.value.save_as(backup)
-            p.once("dialog",lambda d:d.accept())
+            with p.expect_download() as saved:
+                p.get_by_role("link", name="完整备份").click()
+            backup = Path(tmp) / "real-backup.zip"
+            saved.value.save_as(backup)
+            p.once("dialog", lambda d: d.accept())
             p.get_by_label("从备份恢复").set_input_files(backup)
-            p.get_by_label("管理员密码").fill(pw);button("登录").click()
+            p.get_by_label("管理员密码").fill(pw)
+            button("登录").click()
+            p.get_by_role("heading", name="站点管理").wait_for()
             go("/workspace/library")
-            p.get_by_role("heading",name="浏览器验证笔记").wait_for()
-            for w,h in [(1440,900),(390,844)]:
-                p.set_viewport_size({"width":w,"height":h})
-                for section in ["workspace","workspace/library","workspace/practice","workspace/plans","workspace/imports","workspace/settings","workspace/categories","collection/project","collection/blog","about"]:
-                    go("/"+section)
-                    assert p.evaluate("document.documentElement.scrollWidth<=innerWidth"),(w,section)
-                    snap(section.replace("/","-")+"-"+str(w))
-            p.emulate_media(reduced_motion="reduce");go("/");p.keyboard.press("Control+k")
-            assert p.locator("dialog").is_visible();p.keyboard.press("Escape")
+            p.get_by_role("heading", name="浏览器验证笔记").wait_for()
+            for w, h in [(1440, 900), (390, 844)]:
+                p.set_viewport_size({"width": w, "height": h})
+                for section in [
+                    "workspace",
+                    "workspace/library",
+                    "workspace/practice",
+                    "workspace/plans",
+                    "workspace/imports",
+                    "workspace/settings",
+                    "workspace/categories",
+                    "workspace/analytics",
+                    "collection/project",
+                    "collection/blog",
+                    "about",
+                ]:
+                    go("/" + section)
+                    assert p.evaluate("document.documentElement.scrollWidth<=innerWidth"), (w, section)
+                    snap(section.replace("/", "-") + "-" + str(w))
+            p.emulate_media(reduced_motion="reduce")
+            go("/")
+            p.keyboard.press("Control+k")
+            assert p.locator("dialog").is_visible()
+            p.keyboard.press("Escape")
             context.tracing.stop(path=str(out / "workflow-trace.zip"))
             assert not errors, errors
             print("Chromium", browser.version, "passed; OCR:", raw)
