@@ -323,6 +323,13 @@ def versions(item: int):
 def remove(item: int):
     with database(True) as c:
         ensure(c.execute("delete from content where id=?", (item,)).rowcount)
+        # SQLite can reuse a deleted content ID. Keep the original queue slots for progress.
+        for row in c.execute(
+            "select id,queue from practice where exists (select 1 from json_each(queue) where value=?)",
+            (item,),
+        ).fetchall():
+            queue = [None if value == item else value for value in json.loads(row["queue"])]
+            c.execute("update practice set queue=? where id=?", (json.dumps(queue), row["id"]))
         audit(c, "删除文档")
     return {"ok": True}
 
@@ -398,7 +405,23 @@ def current(c):
         if item:
             return {"id": row["id"], "pos": p, "total": len(ids), "item": decode(item, True)}
         p += 1
-    return {"id": row["id"], "pos": p, "total": len(ids), "item": None}
+    history = [
+        dict(r)
+        for r in c.execute(
+            "select r.item,n.title,r.rating,r.answer,r.at from reviews r left join content n on n.id=r.item where r.practice_id=? order by r.id",
+            (row["id"],),
+        )
+    ]
+    return {
+        "id": row["id"],
+        "pos": p,
+        "total": len(ids),
+        "item": None,
+        "mode": row["mode"],
+        "started": row["started"],
+        "finished": row["finished"],
+        "history": history,
+    }
 
 
 @api.get("/practice")
@@ -431,7 +454,7 @@ def start(v: Practice):
                 [*args, v.category, v.category, v.tag, v.tag, v.difficulty, v.difficulty, v.count],
             )
         ]
-        c.execute("insert into practice(queue) values(?)", (json.dumps(ids),))
+        c.execute("insert into practice(queue,mode,started) values(?,?,?)", (json.dumps(ids), v.mode, now()))
         return current(c)
 
 
@@ -449,16 +472,26 @@ def rate(v: Feedback):
         ensure(s and s["item"] and (s["id"], s["pos"]) == (v.session, v.pos), "会话已经更新", 409)
         i = s["item"]["id"]
         old = c.execute("select state from cards where item=?", (i,)).fetchone()
-        card, log = Scheduler(enable_fuzzing=False).review_card(
-            Card.from_json(old[0]) if old else Card(), Rating(v.rating)
-        )
+        scheduler = Scheduler(enable_fuzzing=False)
+        card, log = scheduler.review_card(Card.from_json(old[0]) if old else Card(), Rating(v.rating))
         c.execute("insert or replace into cards values(?,?,?)", (i, card.to_json(), card.due.isoformat()))
         c.execute(
-            "insert into reviews(item,rating,answer,at,log) values(?,?,?,?,?)",
-            (i, v.rating, v.answer, now(), log.to_json()),
+            "insert into reviews(item,rating,answer,at,log,practice_id) values(?,?,?,?,?,?)",
+            (
+                i,
+                v.rating,
+                v.answer,
+                now(),
+                json.dumps({"review": log.to_dict(), "scheduler": scheduler.to_dict()}),
+                v.session,
+            ),
         )
         c.execute("update practice set pos=? where id=?", (v.pos + 1, v.session))
-        return {"next": current(c), "due": card.due.isoformat()}
+        next_state = current(c)
+        if next_state["item"] is None:
+            next_state["finished"] = now()
+            c.execute("update practice set finished=? where id=?", (next_state["finished"], v.session))
+        return {"next": next_state, "due": card.due.isoformat()}
 
 
 class Plan(BaseModel):

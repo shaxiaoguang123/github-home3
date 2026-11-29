@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import { api, useData, notify, today, type Cat } from "./lib";
 import Reader from "./Reader";
 export function Practice({ cats }: { cats: Cat[] }) {
@@ -13,6 +13,45 @@ export function Practice({ cats }: { cats: Cat[] }) {
     [due, sd] = useState(""),
     [busy, sb] = useState(false);
   const s = session.value;
+  const [focus, setFocus] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const labels = ["完全忘记", "回答困难", "基本掌握", "熟练掌握"];
+  useEffect(() => {
+    if (focus) {
+      dialog.current?.showModal();
+      dialog.current?.focus();
+    } else if (dialog.current?.open) {
+      dialog.current.close();
+      trigger.current?.focus();
+    }
+  }, [focus]);
+  function hotkey(e: React.KeyboardEvent) {
+    if (
+      e.repeat ||
+      e.ctrlKey ||
+      e.altKey ||
+      e.metaKey ||
+      !s?.item ||
+      busy ||
+      (e.target as HTMLElement).closest(
+        "input,textarea,select,[contenteditable=true]",
+      )
+    )
+      return;
+    if (
+      e.key === " " &&
+      !show &&
+      !(e.target as HTMLElement).closest("button")
+    ) {
+      e.preventDefault();
+      ss(true);
+    }
+    if (show && /^[1-4]$/.test(e.key)) {
+      e.preventDefault();
+      void rate(Number(e.key));
+    }
+  }
   async function start() {
     session.set(
       await api("admin/practice", "POST", {
@@ -44,6 +83,57 @@ export function Practice({ cats }: { cats: Cat[] }) {
       sb(false);
     }
   }
+  const card = s?.item ? (
+    <div className="sheet" key={s.pos}>
+      <small>
+        主动回忆　{s.pos + 1} / {s.total}
+      </small>
+      <h2>{s.item.title}</h2>
+      <Reader body={s.item.meta["题目正文"] || ""} />
+      <label>
+        我的回答
+        <textarea value={answer} onChange={(e) => sa(e.target.value)} />
+      </label>
+      {show ? (
+        <>
+          <Reader body={s.item.body || "尚未录入标准答案"} />
+          <div className="toolbar">
+            {["完全忘记", "回答困难", "基本掌握", "熟练掌握"].map((x, i) => (
+              <button disabled={busy} key={x} onClick={() => rate(i + 1)}>
+                {x}
+              </button>
+            ))}
+          </div>
+        </>
+      ) : (
+        <button className="primary" onClick={() => ss(true)}>
+          查看答案
+        </button>
+      )}
+    </div>
+  ) : (
+    <div className="empty">
+      {s ? "本轮已结束，或当前条件下没有题目。" : "选择分类，开始一轮复习。"}
+      {s?.history?.length > 0 && (
+        <section>
+          <h2>{s.mode === "exam" ? "自测总结" : "本轮复盘"}</h2>
+          <p>
+            已评 {s.history.length} 题，其中{" "}
+            {s.history.filter((r: any) => r.rating >= 3).length}{" "}
+            题达到基本掌握。
+          </p>
+          {s.history.map((r: any, i: number) => (
+            <details key={i}>
+              <summary>
+                {r.title || "已删除的题目"} · {labels[r.rating - 1]}
+              </summary>
+              <Reader body={r.answer || "未填写口述回答"} />
+            </details>
+          ))}
+        </section>
+      )}
+    </div>
+  );
   return (
     <>
       <h1>主动回忆</h1>
@@ -104,43 +194,26 @@ export function Practice({ cats }: { cats: Cat[] }) {
         </label>
         <button onClick={start}>开始新一轮</button>
       </div>
-      {s?.item ? (
-        <div className="sheet" key={s.pos}>
-          <small>
-            主动回忆　{s.pos + 1} / {s.total}
-          </small>
-          <h2>{s.item.title}</h2>
-          <Reader body={s.item.meta["题目正文"] || ""} />
-          <label>
-            我的回答
-            <textarea value={answer} onChange={(e) => sa(e.target.value)} />
-          </label>
-          {show ? (
-            <>
-              <Reader body={s.item.body || "尚未录入标准答案"} />
-              <div className="toolbar">
-                {["完全忘记", "回答困难", "基本掌握", "熟练掌握"].map(
-                  (x, i) => (
-                    <button disabled={busy} key={x} onClick={() => rate(i + 1)}>
-                      {x}
-                    </button>
-                  ),
-                )}
-              </div>
-            </>
-          ) : (
-            <button className="primary" onClick={() => ss(true)}>
-              查看答案
-            </button>
-          )}
-        </div>
-      ) : (
-        <p className="empty">
-          {s
-            ? "本轮已结束，或当前条件下没有题目。"
-            : "选择分类，开始一轮复习。"}
-        </p>
+      <button ref={trigger} disabled={!s?.item} onClick={() => setFocus(true)}>
+        专注刷题
+      </button>
+      {!focus && (
+        <section tabIndex={0} onKeyDown={hotkey} aria-label="刷题卡片">
+          {card}
+        </section>
       )}
+      <dialog
+        ref={dialog}
+        className="focus-practice"
+        tabIndex={-1}
+        aria-label="专注刷题"
+        onCancel={() => setFocus(false)}
+        onKeyDown={hotkey}
+      >
+        <button onClick={() => setFocus(false)}>退出专注</button>
+        <small>空格查看答案，数字 1–4 评分，Esc 退出</small>
+        {focus && card}
+      </dialog>
       {due && <p>刚才这道题下次复习时间为 {due}</p>}
     </>
   );

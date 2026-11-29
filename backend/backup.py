@@ -42,7 +42,7 @@ def make(c):
         z.writestr("data.json", raw)
         z.writestr(
             "manifest.json",
-            json.dumps({"version": 1, "files": {"data.json": hashlib.sha256(raw).hexdigest()}}),
+            json.dumps({"version": 2, "files": {"data.json": hashlib.sha256(raw).hexdigest()}}),
         )
     return buf.getvalue()
 
@@ -73,7 +73,11 @@ async def restore(file: UploadFile, confirmed: bool = False):
                 raise ValueError()
             manifest = json.loads(z.read("manifest.json"))
             payload = z.read("data.json")
-            if manifest != {"version": 1, "files": {"data.json": hashlib.sha256(payload).hexdigest()}}:
+            version = manifest.get("version") if isinstance(manifest, dict) else None
+            if version not in (1, 2) or manifest != {
+                "version": version,
+                "files": {"data.json": hashlib.sha256(payload).hexdigest()},
+            }:
                 raise ValueError()
             data = json.loads(payload)
         if set(data) != set(TABLES):
@@ -88,6 +92,12 @@ async def restore(file: UploadFile, confirmed: bool = False):
             for t in TABLES:
                 cols = [r[1] for r in c.execute("pragma table_info(" + t + ")")]
                 for row in data[t]:
+                    if version == 1:
+                        for key in {
+                            "practice": ("mode", "started", "finished"),
+                            "reviews": ("practice_id",),
+                        }.get(t, ()):
+                            row.setdefault(key, None)
                     if set(row) != set(cols):
                         raise ValueError()
                     if t == "uploads":

@@ -1,6 +1,10 @@
 """Run against an isolated real server with a temporary database."""
 
 import os
+import hashlib
+import io
+import json
+import zipfile
 import shutil
 import socket
 import subprocess
@@ -13,6 +17,7 @@ from urllib.request import urlopen
 
 from playwright.sync_api import sync_playwright
 from PIL import Image, ImageDraw, ImageFont
+from pypdf import PdfReader
 
 
 def run():
@@ -94,11 +99,16 @@ def run():
             p.get_by_role("heading", name="验证章节").wait_for()
             assert p.locator("table").count() == 1
             go("/workspace/practice")
+            p.get_by_label("刷题模式").select_option("exam")
             button("开始新一轮").click()
             p.get_by_label("我的回答").fill("共享地址空间")
-            button("查看答案").click()
+            button("专注刷题").click()
+            p.keyboard.press("Space")
             snap("practice")
-            button("回答困难").click()
+            button("回答困难").wait_for()
+            p.keyboard.press("2")
+            p.get_by_role("heading", name="自测总结").wait_for()
+            p.keyboard.press("Escape")
             p.get_by_text("刚才这道题下次复习时间为", exact=False).wait_for()
             go("/workspace/plans")
             p.get_by_label("类型").select_option("长期")
@@ -216,20 +226,87 @@ def run():
                     snap(section.replace("/", "-") + "-" + str(w))
             # Optional local acceptance for a user-supplied book. Keep its pages out of traces.
             private_pdf = os.getenv("FOLIO_PRIVATE_PDF")
-            if private_pdf:
-                context.tracing.stop(path=str(out / "workflow-trace.zip"))
-                go("/workspace/imports")
-                p.get_by_label("上传资料").set_input_files(private_pdf)
-                p.get_by_label("校对文本").wait_for(timeout=240000)
-                button("生成导入预览").click()
-                candidate = p.get_by_text("条候选", exact=False)
-                print("Private preview:", candidate.inner_text(), flush=True)
-                if button("下一页").is_enabled():
-                    button("下一页").click()
-                    button("上一页").click()
-                assert p.get_by_role("button", name="确认入库").is_visible()
-            else:
-                context.tracing.stop(path=str(out / "workflow-trace.zip"))
+            context.tracing.stop(path=str(out / "workflow-trace.zip"))
+            if not private_pdf:
+                # CI exercises the same end-to-end path with an original multi-page fixture.
+                sheet = context.new_page()
+                sheet.set_content(
+                    "<style>p{font:12pt sans-serif}h2{font:18pt sans-serif}</style>"
+                    "<h2>1. Alpha fixture</h2><p>First answer</p>"
+                    "<p style='break-before:page'>Continued answer</p><h2>2. Beta fixture</h2><p>Second answer</p>"
+                )
+                private_pdf = str(Path(tmp) / "fixture.pdf")
+                sheet.pdf(path=private_pdf)
+                sheet.close()
+            go("/workspace/imports")
+            p.get_by_label("上传资料").set_input_files(private_pdf)
+            p.get_by_label("校对文本").wait_for(timeout=240000)
+            button("生成导入预览").click()
+            count = int(p.get_by_text("条候选", exact=False).inner_text().split()[0])
+            assert count > 0
+            if button("下一页").is_enabled():
+                button("下一页").click()
+                button("上一页").click()
+            p.get_by_label("标签", exact=True).fill("isolated-import")
+            with p.expect_response(
+                lambda r: "/api/admin/import/" in r.url and r.request.method == "POST"
+            ) as submitted:
+                button("确认入库").click()
+            ids = submitted.value.json()["ids"]
+            assert len(ids) == len(set(ids)) == count
+            req = context.request
+
+            def snapshot():
+                result = req.get(root + "/api/admin/backup")
+                assert result.ok
+                blob = result.body()
+                with zipfile.ZipFile(io.BytesIO(blob)) as zip_file:
+                    return blob, json.loads(zip_file.read("data.json"))
+
+            _, dataset = snapshot()
+            bank = [r for r in dataset["content"] if r["id"] in set(ids)]
+            metadata = [json.loads(r["meta"]) for r in bank]
+            assert len(metadata) == count
+            pages = len(PdfReader(private_pdf).pages)
+            if not os.getenv("FOLIO_PRIVATE_PDF"):
+                assert [(m["page"], m["end_page"]) for m in metadata] == [(1, 2), (2, 2)]
+            source = metadata[0]["source_file"]
+            sha = hashlib.sha256(Path(private_pdf).read_bytes()).hexdigest()
+            assert all(not r["public"] for r in bank)
+            assert all(
+                m["source_file"] == source and 1 <= m["page"] <= m["end_page"] <= pages for m in metadata
+            )
+            assert hashlib.sha256(req.get(root + f"/api/admin/files/{source}").body()).hexdigest() == sha
+            assert a.request.get(root + f"/api/admin/files/{source}").status == 401
+            assert a.request.get(root + f"/api/public/items/{ids[0]}").status == 404
+            assert not a.request.get(root + "/api/public/items?q=isolated-import").json()
+            go("/workspace/practice")
+            p.get_by_label("刷题模式").select_option("exam")
+            p.get_by_label("题量").fill("1")
+            p.get_by_label("标签", exact=True).fill("isolated-import")
+            button("开始新一轮").click()
+            p.get_by_label("我的回答").fill("Private test response")
+            button("查看答案").click()
+            button("基本掌握").click()
+            p.get_by_role("heading", name="自测总结").wait_for()
+            blob, before = snapshot()
+            assert any(r["item"] in ids and r["rating"] == 3 for r in before["reviews"])
+            result = req.post(
+                root + "/api/admin/restore?confirmed=true",
+                headers={"X-Folio": "1"},
+                multipart={"file": {"name": "isolated.zip", "mimeType": "application/zip", "buffer": blob}},
+            )
+            assert result.ok
+            assert req.get(root + "/api/admin/items").status == 401
+            go("/workspace/practice")
+            p.get_by_label("管理员密码").fill(pw)
+            button("登录").click()
+            p.get_by_role("heading", name="自测总结").wait_for()
+            assert snapshot()[1] == before
+            print(
+                f"Full import round-trip: {count} private cards, {sum(m['end_page'] > m['page'] for m in metadata)} cross-page; source digest, ratings, scheduling and all backed-up tables matched.",
+                flush=True,
+            )
             p.emulate_media(reduced_motion="reduce")
             go("/")
             p.keyboard.press("Control+k")

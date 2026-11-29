@@ -959,3 +959,15 @@ mark {
   transition: height 0.2s ease;
   border-radius: 2px 2px 0 0;
 }
+.focus-practice {
+  width: min(760px, 94vw);
+  max-height: 86vh;
+  top: 7vh;
+}
+.focus-practice > small {
+  display: block;
+  margin-top: 0.6rem;
+}
+.focus-practice::backdrop {
+  background: #101a15da;
+}
